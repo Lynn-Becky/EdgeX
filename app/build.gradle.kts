@@ -10,13 +10,14 @@ plugins {
 android {
     namespace = "io.github.soclear.edgex"
     compileSdk {
-        version = release(37)
+        // GitHub Actions SDK currently provides android-36, not android-37
+        version = release(36)
     }
 
     defaultConfig {
         applicationId = "io.github.soclear.edgex"
         minSdk = 30
-        targetSdk = 37
+        targetSdk = 36
         versionCode = 12
         versionName = "2.2.0"
 
