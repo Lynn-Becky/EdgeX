@@ -13,9 +13,14 @@ import java.io.InputStream
 import java.io.OutputStream
 
 object PreferenceSerializer : Serializer<Preference> {
+    private val json = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+    }
+
     override suspend fun readFrom(input: InputStream): Preference {
         return try {
-            Json.decodeFromString(
+            json.decodeFromString(
                 deserializer = Preference.serializer(),
                 string = input.readBytes().decodeToString()
             )
@@ -28,7 +33,7 @@ object PreferenceSerializer : Serializer<Preference> {
     override suspend fun writeTo(t: Preference, output: OutputStream) =
         withContext(Dispatchers.IO) {
             output.write(
-                Json.encodeToString(
+                json.encodeToString(
                     serializer = Preference.serializer(),
                     value = t
                 ).encodeToByteArray()

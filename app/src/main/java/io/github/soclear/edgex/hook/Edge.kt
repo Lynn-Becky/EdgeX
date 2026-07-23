@@ -66,7 +66,6 @@ import java.lang.reflect.Field
 import java.lang.reflect.Method
 import java.lang.reflect.Modifier
 import java.text.DecimalFormat
-import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.log10
 import kotlin.math.pow
@@ -126,143 +125,28 @@ object Edge {
     }
 
     /**
-     * 强制覆盖 Edge 内容区域 / 市场 locale。
-     * 用户可填写如 zh-CN、zh-HK、en-US 等。
+     * 阻止 Bing 在中国区把 www.bing.com 改写为 cn.bing.com。
+     * 对应 Edge 内 ih70.a(GURL): country=CN 且 host=www.bing.com 时替换为 cn。
      */
-    fun overrideRegion(regionCode: String) = afterAttach {
-        val normalized = normalizeRegionCode(regionCode) ?: run {
-            XposedBridge.log("EdgeX: invalid region code: $regionCode")
-            return@afterAttach
-        }
-        val upper = normalized.uppercase(Locale.ROOT)
-
-        // 1) 固定系统 locale 解析结果（amn.b）
-        // 2) 固定 homepage_contents_locale 读取结果（jnj.a）
-        hookRegionLocaleMethods(upper)
-
-        // 3) 兜底拦截 SharedPreferences 读写，防止被系统/设置页改回
-        hookHomepageContentsLocalePreference(upper)
-
-        // 4) 尽量写入已有 prefs，保证冷启动后也是目标区域
-        overrideHomepageContentsLocalePreference(upper)
-
-        XposedBridge.log("EdgeX: override region enabled -> $upper")
-    }
-
-    private fun normalizeRegionCode(raw: String): String? {
-        val value = raw.trim().replace('_', '-')
-        if (value.isEmpty()) return null
-        // 允许 en-US / zh-HK / en-WW / ES-XL 这类代码
-        val parts = value.split('-').filter { it.isNotBlank() }
-        if (parts.isEmpty() || parts.size > 3) return null
-        if (parts.any { !it.matches(Regex("^[A-Za-z]{2,8}$")) }) return null
-        return parts.joinToString("-") { part ->
-            if (part.length <= 3) part.uppercase(Locale.ROOT) else part.lowercase(Locale.ROOT)
-        }
-    }
-
-    private fun Context.hookRegionLocaleMethods(upperRegion: String) {
+    fun blockCnBingRedirect() = afterAttach {
         try {
             val hookConfig = getHookConfig(
-                file = File(filesDir, "EdgeXRegionHookConfig.json")
-            ) { getRegionHookConfigFromDexKit() } ?: run {
-                XposedBridge.log("EdgeX: region hook config not found")
-                return
+                file = File(filesDir, "EdgeXBingHostHookConfig.json")
+            ) { getBingHostHookConfigFromDexKit() } ?: run {
+                XposedBridge.log("EdgeX: bing host rewrite method not found")
+                return@afterAttach
             }
 
-            val systemLocaleMethod = DexMethod(hookConfig.methodSystemLocale)
+            val rewriteMethod = DexMethod(hookConfig.methodRewriteBingHost)
                 .getMethodInstance(classLoader)
-            XposedBridge.hookMethod(systemLocaleMethod, object : XC_MethodReplacement() {
-                override fun replaceHookedMethod(param: MethodHookParam): Any = upperRegion
+
+            XposedBridge.hookMethod(rewriteMethod, object : XC_MethodReplacement() {
+                override fun replaceHookedMethod(param: MethodHookParam): Any? {
+                    // 原样返回输入 GURL，跳过 www.bing.com -> cn.bing.com
+                    return param.args[0]
+                }
             })
-
-            val homepageLocaleMethod = DexMethod(hookConfig.methodHomepageLocale)
-                .getMethodInstance(classLoader)
-            XposedBridge.hookMethod(homepageLocaleMethod, object : XC_MethodReplacement() {
-                override fun replaceHookedMethod(param: MethodHookParam): Any = upperRegion
-            })
-        } catch (t: Throwable) {
-            XposedBridge.log(t)
-        }
-    }
-
-    private fun hookHomepageContentsLocalePreference(upperRegion: String) {
-        try {
-            val sharedPreferencesImpl = XposedHelpers.findClass(
-                "android.app.SharedPreferencesImpl",
-                null
-            )
-            XposedHelpers.findAndHookMethod(
-                sharedPreferencesImpl,
-                "getString",
-                String::class.java,
-                String::class.java,
-                object : XC_MethodHook() {
-                    override fun beforeHookedMethod(param: MethodHookParam) {
-                        if (param.args[0] == "homepage_contents_locale") {
-                            param.result = upperRegion
-                        }
-                    }
-                }
-            )
-            XposedHelpers.findAndHookMethod(
-                sharedPreferencesImpl,
-                "getBoolean",
-                String::class.java,
-                Boolean::class.javaPrimitiveType,
-                object : XC_MethodHook() {
-                    override fun beforeHookedMethod(param: MethodHookParam) {
-                        if (param.args[0] == "is_locale_first_time_set") {
-                            param.result = false
-                        }
-                    }
-                }
-            )
-            val editorImpl = XposedHelpers.findClass(
-                $$"android.app.SharedPreferencesImpl$EditorImpl",
-                null
-            )
-            XposedHelpers.findAndHookMethod(
-                editorImpl,
-                "putString",
-                String::class.java,
-                String::class.java,
-                object : XC_MethodHook() {
-                    override fun beforeHookedMethod(param: MethodHookParam) {
-                        if (param.args[0] == "homepage_contents_locale") {
-                            param.args[1] = upperRegion
-                        }
-                    }
-                }
-            )
-        } catch (t: Throwable) {
-            XposedBridge.log(t)
-        }
-    }
-
-    private fun Context.overrideHomepageContentsLocalePreference(upperRegion: String) {
-        try {
-            val prefsDir = File(applicationInfo.dataDir, "shared_prefs")
-            if (!prefsDir.isDirectory) return
-
-            prefsDir.listFiles { file ->
-                file.isFile && file.name.endsWith(".xml")
-            }?.forEach { prefsFile ->
-                val name = prefsFile.name.removeSuffix(".xml")
-                try {
-                    val prefs = getSharedPreferences(name, Context.MODE_PRIVATE)
-                    if (!prefs.contains("homepage_contents_locale") &&
-                        !prefs.contains("is_locale_first_time_set")
-                    ) {
-                        return@forEach
-                    }
-                    prefs.edit()
-                        .putString("homepage_contents_locale", upperRegion)
-                        .putBoolean("is_locale_first_time_set", false)
-                        .apply()
-                } catch (_: Throwable) {
-                }
-            }
+            XposedBridge.log("EdgeX: block cn.bing.com redirect enabled")
         } catch (t: Throwable) {
             XposedBridge.log(t)
         }
@@ -1194,15 +1078,13 @@ object Edge {
     }
 
     @Serializable
-    private data class EdgeRegionHookConfig(
+    private data class EdgeBingHostHookConfig(
         override val versionCode: Long,
-        // 系统 locale -> 市场码（amn.b）
-        val methodSystemLocale: String,
-        // homepage_contents_locale 读取（jnj.a）
-        val methodHomepageLocale: String,
+        // ih70.a(GURL): CN 时把 www.bing.com 改成 cn.bing.com
+        val methodRewriteBingHost: String,
     ) : HookConfig
 
-    private fun Context.getRegionHookConfigFromDexKit(): EdgeRegionHookConfig? {
+    private fun Context.getBingHostHookConfigFromDexKit(): EdgeBingHostHookConfig? {
         System.loadLibrary("dexkit")
         DexKitBridge.create(classLoader, true).use { bridge ->
             val excludePackageList = listOf(
@@ -1223,32 +1105,21 @@ object Edge {
                 "ru",
             )
 
-            // amn.b(): 从系统 Configuration 拼 language-country，并映射 ES-XL / EN-XL
-            val methodSystemLocale = bridge.findMethod {
+            // public static GURL a(GURL): usingStrings("CN", "www.bing.com", "cn")
+            val methodRewriteBingHost = bridge.findMethod {
                 excludePackages(excludePackageList)
                 matcher {
                     modifiers = Modifier.PUBLIC or Modifier.STATIC
-                    returnType = String::class.java.name
-                    paramCount = 0
-                    usingStrings("ES-XL", "EN-XL")
+                    paramCount = 1
+                    paramTypes("org.chromium.url.GURL")
+                    returnType = "org.chromium.url.GURL"
+                    usingStrings("CN", "www.bing.com", "cn")
                 }
             }.singleOrNull() ?: return null
 
-            // jnj.a(): 读取 homepage_contents_locale，默认回退到系统市场码
-            val methodHomepageLocale = bridge.findMethod {
-                excludePackages(excludePackageList)
-                matcher {
-                    modifiers = Modifier.PUBLIC or Modifier.STATIC
-                    returnType = String::class.java.name
-                    paramCount = 0
-                    addUsingString("homepage_contents_locale", StringMatchType.Equals)
-                }
-            }.singleOrNull() ?: return null
-
-            return EdgeRegionHookConfig(
+            return EdgeBingHostHookConfig(
                 versionCode = packageManager.getPackageInfo(packageName, 0).longVersionCode,
-                methodSystemLocale = methodSystemLocale.toDexMethod().serialize(),
-                methodHomepageLocale = methodHomepageLocale.toDexMethod().serialize(),
+                methodRewriteBingHost = methodRewriteBingHost.toDexMethod().serialize(),
             )
         }
     }

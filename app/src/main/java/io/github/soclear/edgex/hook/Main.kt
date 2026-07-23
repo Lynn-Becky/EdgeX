@@ -29,7 +29,9 @@ class Main : IXposedHookLoadPackage, IXposedHookZygoteInit {
 
         val preference: Preference = try {
             val dataStoreFile = File(lpparam.appInfo.dataDir, "files/datastore/${Preference.FILE_NAME}")
-            Json.decodeFromString<Preference>(dataStoreFile.readText())
+            Json {
+                ignoreUnknownKeys = true
+            }.decodeFromString<Preference>(dataStoreFile.readText())
         } catch (_: Exception) {
             null
         } ?: return
@@ -71,8 +73,8 @@ class Main : IXposedHookLoadPackage, IXposedHookZygoteInit {
         if (preference.redirectCustomTab) {
             Edge.redirectCustomTab(lpparam)
         }
-        if (preference.overrideRegion && preference.regionCode.isNotBlank()) {
-            Edge.overrideRegion(preference.regionCode)
+        if (preference.blockCnBingRedirect) {
+            Edge.blockCnBingRedirect()
         }
     }
 }
