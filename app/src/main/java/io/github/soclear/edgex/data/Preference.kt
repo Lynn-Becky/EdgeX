@@ -22,6 +22,8 @@ data class Preference(
     val clearBrowsingDataOnExitShouldClearTabs: Boolean = false,
     val clearBrowsingDataOnExitTimePeriod: Int = 4,
     val redirectCustomTab: Boolean = false,
+    val overrideRegion: Boolean = false,
+    val regionCode: String = "zh-HK",
 ){
     companion object {
         const val FILE_NAME = "EdgeXPreference.json"

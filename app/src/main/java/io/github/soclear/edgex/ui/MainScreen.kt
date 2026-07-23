@@ -357,6 +357,87 @@ fun MainScreen(viewModel: MainViewModel, modifier: Modifier = Modifier) {
                 }
             }
         )
+        Column {
+            var expanded by rememberSaveable { mutableStateOf(false) }
+            var regionError by rememberSaveable { mutableStateOf(false) }
+
+            SwitchItem(
+                title = stringResource(id = R.string.override_region_title),
+                modifier = Modifier.animateContentSize(),
+                summary = if (preference.overrideRegion) {
+                    preference.regionCode.ifBlank {
+                        stringResource(id = R.string.override_region_summary)
+                    }
+                } else {
+                    stringResource(id = R.string.override_region_summary)
+                },
+                clickable = true,
+                onClick = { expanded = !expanded },
+                checked = preference.overrideRegion,
+                onCheckedChange = {
+                    if (it && preference.regionCode.isBlank()) {
+                        expanded = true
+                    } else if (!it) {
+                        expanded = false
+                        regionError = false
+                    }
+                    viewModel.updateData { currentPreference ->
+                        currentPreference.copy(overrideRegion = it)
+                    }
+                }
+            )
+
+            AnimatedVisibility(expanded && preference.overrideRegion) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                ) {
+                    var tempRegionCode by remember {
+                        mutableStateOf(preference.regionCode)
+                    }
+                    OutlinedTextField(
+                        value = tempRegionCode,
+                        onValueChange = {
+                            tempRegionCode = it
+                            if (it.isNotBlank()) {
+                                regionError = false
+                            }
+                        },
+                        modifier = Modifier.weight(1f),
+                        singleLine = true,
+                        isError = regionError,
+                        placeholder = {
+                            Text(text = stringResource(id = R.string.override_region_hint))
+                        },
+                        supportingText = {
+                            if (regionError) {
+                                Text(
+                                    text = stringResource(id = R.string.override_region_empty_error),
+                                    color = MaterialTheme.colorScheme.error
+                                )
+                            }
+                        }
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Button(
+                        onClick = {
+                            val normalized = tempRegionCode.trim()
+                            if (normalized.isBlank()) {
+                                regionError = true
+                                return@Button
+                            }
+                            regionError = false
+                            tempRegionCode = normalized
+                            viewModel.updateData { currentPreference ->
+                                currentPreference.copy(regionCode = normalized)
+                            }
+                        }
+                    ) {
+                        Text(text = stringResource(id = R.string.confirm))
+                    }
+                }
+            }
+        }
         val context= LocalContext.current
         ListItem(
             headlineContent = {Text(stringResource(R.string.open_crx_install_activity_item_title)) },

@@ -71,5 +71,8 @@ class Main : IXposedHookLoadPackage, IXposedHookZygoteInit {
         if (preference.redirectCustomTab) {
             Edge.redirectCustomTab(lpparam)
         }
+        if (preference.overrideRegion && preference.regionCode.isNotBlank()) {
+            Edge.overrideRegion(preference.regionCode)
+        }
     }
 }
