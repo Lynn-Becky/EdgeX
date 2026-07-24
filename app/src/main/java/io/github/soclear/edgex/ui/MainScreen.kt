@@ -357,6 +357,16 @@ fun MainScreen(viewModel: MainViewModel, modifier: Modifier = Modifier) {
                 }
             }
         )
+        SwitchItem(
+            title = stringResource(id = R.string.block_cn_bing_redirect_title),
+            summary = stringResource(id = R.string.block_cn_bing_redirect_summary),
+            checked = preference.blockCnBingRedirect,
+            onCheckedChange = {
+                viewModel.updateData { currentPreference ->
+                    currentPreference.copy(blockCnBingRedirect = it)
+                }
+            }
+        )
         val context= LocalContext.current
         ListItem(
             headlineContent = {Text(stringResource(R.string.open_crx_install_activity_item_title)) },

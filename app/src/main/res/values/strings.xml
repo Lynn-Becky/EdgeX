@@ -53,4 +53,6 @@
     <string name="open_crx_install_activity_item_title">Open the hidden .crx file installation screen</string>
     <string name="open_crx_install_activity_item_descriptor">This feature does not work properly on some versions of Edge</string>
     <string name="open_crx_install_activity_item_on_exception">Error on trying open installation screen!</string>
+    <string name="block_cn_bing_redirect_title">Block cn.bing.com redirect</string>
+    <string name="block_cn_bing_redirect_summary">Keep Bing search on www.bing.com even when system region is China. Restart Edge after changing.</string>
 </resources>

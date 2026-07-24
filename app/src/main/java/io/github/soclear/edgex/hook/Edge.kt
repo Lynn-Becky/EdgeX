@@ -60,6 +60,7 @@ import org.luckypray.dexkit.query.enums.StringMatchType
 import org.luckypray.dexkit.result.MethodData
 import org.luckypray.dexkit.wrap.DexField
 import org.luckypray.dexkit.wrap.DexMethod
+import java.io.File
 import java.lang.ref.WeakReference
 import java.lang.reflect.Field
 import java.lang.reflect.Method
@@ -123,6 +124,33 @@ object Edge {
         })
     }
 
+    /**
+     * 阻止 Bing 在中国区把 www.bing.com 改写为 cn.bing.com。
+     * 对应 Edge 内 ih70.a(GURL): country=CN 且 host=www.bing.com 时替换为 cn。
+     */
+    fun blockCnBingRedirect() = afterAttach {
+        try {
+            val hookConfig = getHookConfig(
+                file = File(filesDir, "EdgeXBingHostHookConfig.json")
+            ) { getBingHostHookConfigFromDexKit() } ?: run {
+                XposedBridge.log("EdgeX: bing host rewrite method not found")
+                return@afterAttach
+            }
+
+            val rewriteMethod = DexMethod(hookConfig.methodRewriteBingHost)
+                .getMethodInstance(classLoader)
+
+            XposedBridge.hookMethod(rewriteMethod, object : XC_MethodReplacement() {
+                override fun replaceHookedMethod(param: MethodHookParam): Any? {
+                    // 原样返回输入 GURL，跳过 www.bing.com -> cn.bing.com
+                    return param.args[0]
+                }
+            })
+            XposedBridge.log("EdgeX: block cn.bing.com redirect enabled")
+        } catch (t: Throwable) {
+            XposedBridge.log(t)
+        }
+    }
 
     /**
      * 长按新建标签页按钮加载指定 url
@@ -1046,6 +1074,53 @@ object Edge {
                 originalIntent.data = null
             }
         })
+    }
+
+    @Serializable
+    private data class EdgeBingHostHookConfig(
+        override val versionCode: Long,
+        // ih70.a(GURL): CN 时把 www.bing.com 改成 cn.bing.com
+        val methodRewriteBingHost: String,
+    ) : HookConfig
+
+    private fun Context.getBingHostHookConfigFromDexKit(): EdgeBingHostHookConfig? {
+        System.loadLibrary("dexkit")
+        DexKitBridge.create(classLoader, true).use { bridge ->
+            val excludePackageList = listOf(
+                "android",
+                "androidx",
+                "coil",
+                "coil3",
+                "com",
+                "dagger",
+                "eightbitlab",
+                "io",
+                "kotlin",
+                "kotlinx",
+                "okhttp3",
+                "okio",
+                "org",
+                "retrofit2",
+                "ru",
+            )
+
+            // public static GURL a(GURL): usingStrings("CN", "www.bing.com", "cn")
+            val methodRewriteBingHost = bridge.findMethod {
+                excludePackages(excludePackageList)
+                matcher {
+                    modifiers = Modifier.PUBLIC or Modifier.STATIC
+                    paramCount = 1
+                    paramTypes("org.chromium.url.GURL")
+                    returnType = "org.chromium.url.GURL"
+                    usingStrings("CN", "www.bing.com", "cn")
+                }
+            }.singleOrNull() ?: return null
+
+            return EdgeBingHostHookConfig(
+                versionCode = packageManager.getPackageInfo(packageName, 0).longVersionCode,
+                methodRewriteBingHost = methodRewriteBingHost.toDexMethod().serialize(),
+            )
+        }
     }
 
     @Serializable
