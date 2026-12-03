@@ -1,7 +1,9 @@
 package io.github.soclear.edgex.hook
 
+
 import de.robv.android.xposed.IXposedHookLoadPackage
 import de.robv.android.xposed.IXposedHookZygoteInit
+import de.robv.android.xposed.XposedBridge
 import de.robv.android.xposed.callbacks.XC_LoadPackage
 import io.github.soclear.edgex.data.Preference
 import io.github.soclear.edgex.hook.util.addAssetPath
@@ -11,48 +13,54 @@ import java.io.File
 class Main : IXposedHookLoadPackage, IXposedHookZygoteInit {
     private lateinit var modulePath: String
 
+    companion object {
+        private val json = Json { ignoreUnknownKeys = true }
+    }
+
     override fun initZygote(startupParam: IXposedHookZygoteInit.StartupParam) {
         modulePath = startupParam.modulePath
     }
 
     override fun handleLoadPackage(lpparam: XC_LoadPackage.LoadPackageParam) {
-        if (lpparam.packageName != "com.microsoft.emmx" &&
-            lpparam.packageName != "com.microsoft.emmx.beta" &&
-            lpparam.packageName != "com.microsoft.emmx.canary" &&
-            lpparam.packageName != "com.microsoft.emmx.dev"
+        if (lpparam.processName != "com.microsoft.emmx" &&
+            lpparam.processName != "com.microsoft.emmx.beta" &&
+            lpparam.processName != "com.microsoft.emmx.canary" &&
+            lpparam.processName != "com.microsoft.emmx.dev"
         ) {
             return
         }
 
         addAssetPath(modulePath)
-        Edge.addSettingsButtonToToolbar()
+        SettingsButton.addSettingsButtonToToolbar()
+        Crx.crxInstallCompatibility()
 
         val preference: Preference = try {
             val dataStoreFile = File(lpparam.appInfo.dataDir, "files/datastore/${Preference.FILE_NAME}")
-            Json {
-                ignoreUnknownKeys = true
-            }.decodeFromString<Preference>(dataStoreFile.readText())
+            json.decodeFromString<Preference>(dataStoreFile.readText())
         } catch (_: Exception) {
             null
-        } ?: return
+        } ?: run {
+            XposedBridge.log("[EdgeX][Main] 偏好配置缺失或解析失败，模块功能未启用")
+            return
+        }
 
         if (preference.hideStatusBar) {
-            Edge.hideStatusBar()
+            Ui.hideStatusBar()
         }
-        Edge.removePadding(preference.removeTopPadding, preference.removeBottomPadding)
+        Ui.removePadding(preference.removeTopPadding, preference.removeBottomPadding)
         if (preference.longClickOverflowButtonToTop) {
-            Edge.setupScrollToTopOnLongClickOverflowButton()
+            LongClick.setupScrollToTopOnLongClickOverflowButton()
         }
         if (preference.longClickNewTabButtonToLoadInplace) {
-            Edge.setupLoadUrlOnLongClickNewTabButton(
+            LongClick.setupLoadUrlOnLongClickNewTabButton(
                 if (preference.setNewTabPageUrl) preference.newTabPageUrl else "edge://newtab/"
             )
         }
         if (preference.setNewTabPageUrl) {
-            Edge.setNewTabPageUrl(preference.newTabPageUrl)
+            Ui.setNewTabPageUrl(preference.newTabPageUrl)
         }
         if (preference.externalDownload) {
-            Edge.externalDownload(
+            Download.externalDownload(
                 preference.blockOriginalDownloadDialog,
                 preference.setDefaultDownloader,
                 preference.defaultDownloaderType,
@@ -60,21 +68,28 @@ class Main : IXposedHookLoadPackage, IXposedHookZygoteInit {
             )
         }
 
+        if (preference.syncTabletToolbar) {
+            TabletToolbar.syncTabletToolbarWithDesktop()
+        }
+        if (preference.adjustUiSize) {
+            TabletToolbar.scaleBookmarkBarHeight(preference.bookmarkBarHeightPercent)
+        }
+
         if (preference.longClickNewTabButtonToLoadInplace && preference.replaceNewTabPageWithHome) {
-            Edge.replaceNewTabPageWithHome()
+            HomeButton.replaceNewTabPageWithHome()
         }
         if (preference.clearBrowsingDataOnExit) {
-            Edge.clearBrowsingDataOnExit(
+            BrowsingData.clearBrowsingDataOnExit(
                 preference.clearBrowsingDataOnExitDataTypes.toIntArray(),
                 preference.clearBrowsingDataOnExitShouldClearTabs,
                 preference.clearBrowsingDataOnExitTimePeriod
             )
         }
         if (preference.redirectCustomTab) {
-            Edge.redirectCustomTab(lpparam)
+            CustomTab.redirectCustomTab(lpparam)
         }
         if (preference.blockCnBingRedirect) {
-            Edge.blockCnBingRedirect()
+            Bing.blockCnBingRedirect()
         }
     }
 }

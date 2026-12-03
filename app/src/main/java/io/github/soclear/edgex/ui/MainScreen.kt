@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -29,6 +30,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -38,12 +40,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import de.robv.android.xposed.XposedBridge
 import io.github.soclear.edgex.MainViewModel
 import io.github.soclear.edgex.R
 import io.github.soclear.edgex.data.DownloaderType
+
+// 收藏夹栏高度仅支持缩小
+private val BOOKMARK_BAR_HEIGHT_RANGE = 50..100
 
 @Composable
 fun MainScreen(viewModel: MainViewModel, modifier: Modifier = Modifier) {
@@ -164,6 +170,60 @@ fun MainScreen(viewModel: MainViewModel, modifier: Modifier = Modifier) {
                 }
             }
         )
+        SwitchItem(
+            title = stringResource(id = R.string.sync_tablet_toolbar_title),
+            summary = stringResource(id = R.string.sync_tablet_toolbar_summary),
+            checked = preference.syncTabletToolbar,
+            onCheckedChange = {
+                viewModel.updateData { currentPreference ->
+                    currentPreference.copy(syncTabletToolbar = it)
+                }
+            }
+        )
+        Column {
+            var expanded by rememberSaveable { mutableStateOf(false) }
+
+            SwitchItem(
+                title = stringResource(id = R.string.adjust_ui_size_title),
+                summary = if (preference.adjustUiSize) {
+                    stringResource(
+                        id = R.string.adjust_ui_size_summary_enabled,
+                        preference.bookmarkBarHeightPercent
+                    )
+                } else {
+                    stringResource(id = R.string.adjust_ui_size_summary)
+                },
+                clickable = true,
+                onClick = { expanded = !expanded },
+                checked = preference.adjustUiSize,
+                onCheckedChange = {
+                    if (it) {
+                        expanded = true
+                    }
+                    viewModel.updateData { currentPreference ->
+                        currentPreference.copy(adjustUiSize = it)
+                    }
+                }
+            )
+            AnimatedVisibility(expanded && preference.adjustUiSize) {
+                Column {
+                    PercentConfigRow(
+                        label = stringResource(
+                            id = R.string.bookmark_bar_height_label,
+                            BOOKMARK_BAR_HEIGHT_RANGE.first,
+                            BOOKMARK_BAR_HEIGHT_RANGE.last
+                        ),
+                        value = preference.bookmarkBarHeightPercent,
+                        range = BOOKMARK_BAR_HEIGHT_RANGE,
+                        onConfirm = { newValue ->
+                            viewModel.updateData { currentPreference ->
+                                currentPreference.copy(bookmarkBarHeightPercent = newValue)
+                            }
+                        }
+                    )
+                }
+            }
+        }
         Column {
             var expanded by rememberSaveable { mutableStateOf(false) }
 
@@ -367,10 +427,9 @@ fun MainScreen(viewModel: MainViewModel, modifier: Modifier = Modifier) {
                 }
             }
         )
-        val context= LocalContext.current
+        val context = LocalContext.current
         ListItem(
-            headlineContent = {Text(stringResource(R.string.open_crx_install_activity_item_title)) },
-            supportingContent =  {Text(stringResource(R.string.open_crx_install_activity_item_descriptor))},
+            supportingContent = { Text(stringResource(R.string.open_crx_install_activity_item_descriptor)) },
             modifier = Modifier.clickable {
                 try {
                     val intent=Intent()
@@ -380,8 +439,70 @@ fun MainScreen(viewModel: MainViewModel, modifier: Modifier = Modifier) {
                     Toast.makeText(context, R.string.open_crx_install_activity_item_on_exception, Toast.LENGTH_LONG).show()
                     XposedBridge.log(e)
                 }
-            },
+            }
+        ) {
+            Text(stringResource(R.string.open_crx_install_activity_item_title))
+        }
+        SwitchItem(
+            title = stringResource(R.string.crx_install_compatibility_title),
+            checked = preference.crxInstallCompatibility,
+            onCheckedChange = {
+                viewModel.updateData { currentPreference ->
+                    currentPreference.copy(crxInstallCompatibility = it)
+                }
+            }
         )
+    }
+}
+
+@Composable
+private fun PercentConfigRow(
+    label: String,
+    value: Int,
+    range: IntRange,
+    onConfirm: (Int) -> Unit
+) {
+    var text by remember(value) { mutableStateOf(value.toString()) }
+    var isError by remember { mutableStateOf(false) }
+
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+    ) {
+        OutlinedTextField(
+            value = text,
+            onValueChange = {
+                text = it
+                isError = false
+            },
+            isError = isError,
+            label = { Text(label) },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+            supportingText = {
+                if (isError) {
+                    Text(
+                        text = stringResource(R.string.percent_invalid, range.first, range.last),
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+            },
+            modifier = Modifier.weight(1f)
+        )
+        Spacer(modifier = Modifier.width(8.dp))
+        Button(
+            onClick = {
+                val parsed = text.trim().removeSuffix("%").trim().toIntOrNull()
+                if (parsed == null || parsed !in range) {
+                    isError = true
+                } else {
+                    isError = false
+                    onConfirm(parsed)
+                }
+            }
+        ) {
+            Text(text = stringResource(id = R.string.confirm))
+        }
     }
 }
 
@@ -509,7 +630,7 @@ fun TimePeriodConfigDialog(
     onDismiss: () -> Unit,
     onConfirm: (Int) -> Unit
 ) {
-    var tempPeriod by remember { mutableStateOf(initialPeriod) }
+    var tempPeriod by remember { mutableIntStateOf(initialPeriod) }
     val options = listOf(
         0 to stringResource(R.string.time_range_last_hour),
         1 to stringResource(R.string.time_range_last_24_hours),

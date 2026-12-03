@@ -22,6 +22,10 @@ data class Preference(
     val clearBrowsingDataOnExitShouldClearTabs: Boolean = false,
     val clearBrowsingDataOnExitTimePeriod: Int = 4,
     val redirectCustomTab: Boolean = false,
+    val crxInstallCompatibility: Boolean = false,
+    val syncTabletToolbar: Boolean = false,
+    val adjustUiSize: Boolean = false,
+    val bookmarkBarHeightPercent: Int = 100,
     val blockCnBingRedirect: Boolean = false,
 ){
     companion object {

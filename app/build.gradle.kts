@@ -10,16 +10,18 @@ plugins {
 android {
     namespace = "io.github.soclear.edgex"
     compileSdk {
-        // GitHub Actions SDK currently provides android-36, not android-37
-        version = release(36)
+        version = release(37) {
+            minorApiLevel = 1
+        }
     }
+    ndkVersion = "30.0.16248370"
 
     defaultConfig {
         applicationId = "io.github.soclear.edgex"
         minSdk = 30
-        targetSdk = 36
-        versionCode = 12
-        versionName = "2.2.0"
+        targetSdk = 37
+        versionCode = 16
+        versionName = "2.6.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -59,6 +61,9 @@ android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_25
         targetCompatibility = JavaVersion.VERSION_25
+    }
+    lint {
+        toolchain.languageVersion = JavaLanguageVersion.of(25)
     }
     buildFeatures {
         compose = true
