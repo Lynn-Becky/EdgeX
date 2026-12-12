@@ -1,8 +1,10 @@
 package io.github.soclear.edgex.hook
 
 import android.content.Context
+import de.robv.android.xposed.XC_MethodHook
 import de.robv.android.xposed.XC_MethodReplacement
 import de.robv.android.xposed.XposedBridge
+import de.robv.android.xposed.XposedHelpers
 import io.github.soclear.edgex.hook.util.HookConfig
 import io.github.soclear.edgex.hook.util.afterAttach
 import io.github.soclear.edgex.hook.util.getHookConfig
@@ -13,16 +15,20 @@ import org.luckypray.dexkit.wrap.DexMethod
 import java.io.File
 import java.lang.reflect.Member
 import java.lang.reflect.Modifier
+import java.util.concurrent.atomic.AtomicBoolean
 
 object Bing {
     /**
      * 阻止 Bing 在中国区把 www.bing.com 改写为 cn.bing.com。
-     * 只针对 Edge 本地导航时的域名改写；不处理服务端跳转。
+     * 同时规范地址栏搜索模板直接生成的 cn.bing.com 搜索，不处理服务端跳转。
      */
     fun blockCnBingRedirect() = afterAttach {
+        val logged = AtomicBoolean(false)
+        runCatching { installAddressBarSearchHook(classLoader, logged) }
+            .onFailure { XposedBridge.log(it) }
         try {
             val hookConfig = getHookConfig(
-                file = File(filesDir, "EdgeXBingHostHookConfigV2.json")
+                file = File(filesDir, "EdgeXBingHostHookConfigV3.json")
             ) { getBingHostHookConfigFromDexKit() } ?: run {
                 XposedBridge.log("EdgeX: bing host rewrite method not found")
                 return@afterAttach
@@ -37,6 +43,12 @@ object Bing {
                     return param.args[0]
                 }
             })
+            // Some search inputs are converted to a URL inside TabImpl, after
+            // LoadUrlParams was constructed. Normalize the generated URL there too.
+            hookConfig.searchTemplateMethod?.let { descriptor ->
+                runCatching { installSearchTemplateHook(classLoader, descriptor, logged) }
+                    .onFailure { XposedBridge.log(it) }
+            }
             // A compiled TabImpl navigation can inline the helper and miss its hook.
             // Legacy Xposed API 82 does not expose LSPosed's optional deoptimization API.
             val deopt = runCatching {
@@ -54,11 +66,56 @@ object Bing {
         }
     }
 
+    private fun installAddressBarSearchHook(loader: ClassLoader, logged: AtomicBoolean) {
+        // Chromium's String + PageTransition constructor receives the URL produced
+        // by the omnibox before TabImpl performs the separate locale rewrite.
+        XposedHelpers.findAndHookConstructor(
+            "org.chromium.content_public.browser.LoadUrlParams",
+            loader,
+            String::class.java,
+            Int::class.javaPrimitiveType,
+            object : XC_MethodHook() {
+                override fun beforeHookedMethod(param: MethodHookParam) {
+                    val url = param.args[0] as? String ?: return
+                    val transition = param.args[1] as? Int ?: return
+                    val replacement = internationalBingSearchUrl(url, transition) ?: return
+                    param.args[0] = replacement
+                    logSearchRewriteOnce(logged, "address-bar navigation")
+                }
+            },
+        )
+        XposedBridge.log("EdgeX: Bing address-bar search hook installed")
+    }
+
+    private fun installSearchTemplateHook(
+        loader: ClassLoader,
+        descriptor: String,
+        logged: AtomicBoolean,
+    ) {
+        val method = DexMethod(descriptor).getMethodInstance(loader)
+        XposedBridge.hookMethod(method, object : XC_MethodHook() {
+            override fun afterHookedMethod(param: MethodHookParam) {
+                if (param.hasThrowable()) return
+                val url = param.result as? String ?: return
+                param.result = normalizeCnBingSearch(url) ?: return
+                logSearchRewriteOnce(logged, "search template")
+            }
+        })
+        XposedBridge.log("EdgeX: Bing search template hook installed")
+    }
+
+    private fun logSearchRewriteOnce(logged: AtomicBoolean, source: String) {
+        if (logged.compareAndSet(false, true)) {
+            XposedBridge.log("EdgeX: Bing search host normalized ($source)")
+        }
+    }
+
     @Serializable
     private data class EdgeBingHostHookConfig(
         override val versionCode: Long,
         val methodRewriteBingHost: String,
         val navigationCallers: List<String>,
+        val searchTemplateMethod: String?,
     ) : HookConfig
 
     private fun Context.getBingHostHookConfigFromDexKit(): EdgeBingHostHookConfig? {
@@ -86,10 +143,19 @@ object Bing {
             it.declaredClassName == "org.chromium.chrome.browser.tab.TabImpl" &&
                     it.paramTypeNames == listOf("org.chromium.content_public.browser.LoadUrlParams")
         }
+        val template = runCatching {
+            callers.flatMap { it.invokes }.filter {
+                it.declaredClassName == "org.chromium.components.search_engines.TemplateUrlService" &&
+                    it.paramTypeNames == listOf("java.lang.String") &&
+                    it.returnTypeName == "java.lang.String" &&
+                    !Modifier.isStatic(it.modifiers)
+            }.map { it.toDexMethod().serialize() }.distinct().singleOrNull()
+        }.onFailure { XposedBridge.log(it) }.getOrNull()
         return EdgeBingHostHookConfig(
             versionCode = packageManager.getPackageInfo(packageName, 0).longVersionCode,
             methodRewriteBingHost = rewrite.toDexMethod().serialize(),
             navigationCallers = callers.map { it.toDexMethod().serialize() }.distinct(),
+            searchTemplateMethod = template,
         )
     }
 }
