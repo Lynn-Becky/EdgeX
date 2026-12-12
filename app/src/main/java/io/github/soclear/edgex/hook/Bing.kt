@@ -4,13 +4,13 @@ import android.content.Context
 import de.robv.android.xposed.XC_MethodHook
 import de.robv.android.xposed.XC_MethodReplacement
 import de.robv.android.xposed.XposedBridge
-import de.robv.android.xposed.XposedHelpers
 import io.github.soclear.edgex.hook.util.HookConfig
 import io.github.soclear.edgex.hook.util.afterAttach
 import io.github.soclear.edgex.hook.util.getHookConfig
 import kotlinx.serialization.Serializable
 import org.luckypray.dexkit.DexKitBridge
 import org.luckypray.dexkit.query.enums.StringMatchType
+import org.luckypray.dexkit.wrap.DexField
 import org.luckypray.dexkit.wrap.DexMethod
 import java.io.File
 import java.lang.reflect.Member
@@ -24,11 +24,9 @@ object Bing {
      */
     fun blockCnBingRedirect() = afterAttach {
         val logged = AtomicBoolean(false)
-        runCatching { installAddressBarSearchHook(classLoader, logged) }
-            .onFailure { XposedBridge.log(it) }
         try {
             val hookConfig = getHookConfig(
-                file = File(filesDir, "EdgeXBingHostHookConfigV3.json")
+                file = File(filesDir, "EdgeXBingHostHookConfigV4.json")
             ) { getBingHostHookConfigFromDexKit() } ?: run {
                 XposedBridge.log("EdgeX: bing host rewrite method not found")
                 return@afterAttach
@@ -43,6 +41,10 @@ object Bing {
                     return param.args[0]
                 }
             })
+            hookConfig.addressBar?.let { addressBar ->
+                runCatching { installAddressBarSearchHook(classLoader, addressBar, logged) }
+                    .onFailure { XposedBridge.log(it) }
+            }
             // Some search inputs are converted to a URL inside TabImpl, after
             // LoadUrlParams was constructed. Normalize the generated URL there too.
             hookConfig.searchTemplateMethod?.let { descriptor ->
@@ -66,24 +68,29 @@ object Bing {
         }
     }
 
-    private fun installAddressBarSearchHook(loader: ClassLoader, logged: AtomicBoolean) {
-        // Chromium's String + PageTransition constructor receives the URL produced
-        // by the omnibox before TabImpl performs the separate locale rewrite.
-        XposedHelpers.findAndHookConstructor(
-            "org.chromium.content_public.browser.LoadUrlParams",
-            loader,
-            String::class.java,
-            Int::class.javaPrimitiveType,
-            object : XC_MethodHook() {
-                override fun beforeHookedMethod(param: MethodHookParam) {
-                    val url = param.args[0] as? String ?: return
-                    val transition = param.args[1] as? Int ?: return
-                    val replacement = internationalBingSearchUrl(url, transition) ?: return
-                    param.args[0] = replacement
-                    logSearchRewriteOnce(logged, "address-bar navigation")
-                }
-            },
-        )
+    private fun installAddressBarSearchHook(
+        loader: ClassLoader,
+        config: AddressBarConfig,
+        logged: AtomicBoolean,
+    ) {
+        val method = DexMethod(config.method).getMethodInstance(loader)
+        val transition = DexField(config.transition).getFieldInstance(loader).apply { isAccessible = true }
+        val headers = DexField(config.headers).getFieldInstance(loader).apply { isAccessible = true }
+        val body = DexField(config.body).getFieldInstance(loader).apply { isAccessible = true }
+        XposedBridge.hookMethod(method, object : XC_MethodHook() {
+            override fun beforeHookedMethod(param: MethodHookParam) {
+                val input = param.args[0] ?: return
+                val url = param.args[1] as? String ?: return
+                if (!url.startsWith("https://cn.bing.com/", ignoreCase = true)) return
+                val replacement = internationalBingSearchUrl(url, transition.getInt(input)) ?: return
+                // Don't forward origin-specific headers or POST bodies. Edge creates
+                // its own geolocation headers later using the normalized destination.
+                val extra = headers.get(input) as? Map<*, *> ?: return
+                if (extra.isNotEmpty() || (body.get(input) as? ByteArray)?.isNotEmpty() == true) return
+                param.args[1] = replacement
+                logSearchRewriteOnce(logged, "address-bar navigation")
+            }
+        })
         XposedBridge.log("EdgeX: Bing address-bar search hook installed")
     }
 
@@ -111,11 +118,20 @@ object Bing {
     }
 
     @Serializable
+    private data class AddressBarConfig(
+        val method: String,
+        val transition: String,
+        val headers: String,
+        val body: String,
+    )
+
+    @Serializable
     private data class EdgeBingHostHookConfig(
         override val versionCode: Long,
         val methodRewriteBingHost: String,
         val navigationCallers: List<String>,
         val searchTemplateMethod: String?,
+        val addressBar: AddressBarConfig?,
     ) : HookConfig
 
     private fun Context.getBingHostHookConfigFromDexKit(): EdgeBingHostHookConfig? {
@@ -156,6 +172,31 @@ object Bing {
             methodRewriteBingHost = rewrite.toDexMethod().serialize(),
             navigationCallers = callers.map { it.toDexMethod().serialize() }.distinct(),
             searchTemplateMethod = template,
+            addressBar = runCatching { findAddressBarConfig(bridge) }
+                .onFailure { XposedBridge.log(it) }.getOrNull(),
+        )
+    }
+
+    private fun findAddressBarConfig(bridge: DexKitBridge): AddressBarConfig? {
+        val method = bridge.findMethod {
+            matcher {
+                returnType = "org.chromium.content_public.browser.LoadUrlParams"
+                usingStrings(listOf("Android.Omnibox.SetGeolocationHeadersTime"), StringMatchType.Equals, false)
+            }
+        }.filter {
+            it.paramTypeNames.size == 2 && it.paramTypeNames[1] == "java.lang.String"
+        }.singleOrNull() ?: return null
+        val inputClass = method.paramTypeNames[0]
+        val inputFields = method.usingFields.filter {
+            it.usingType.isRead() && it.field.declaredClassName == inputClass
+        }.map { it.field }.distinctBy { it.name }
+        fun field(type: String) = inputFields.singleOrNull { it.typeName == type }
+            ?.toDexField()?.serialize()
+        return AddressBarConfig(
+            method = method.toDexMethod().serialize(),
+            transition = field("int") ?: return null,
+            headers = field("java.util.Map") ?: return null,
+            body = field("byte[]") ?: field("[B") ?: return null,
         )
     }
 }
