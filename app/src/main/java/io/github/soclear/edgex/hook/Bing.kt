@@ -10,11 +10,13 @@ import io.github.soclear.edgex.hook.util.getHookConfig
 import kotlinx.serialization.Serializable
 import org.luckypray.dexkit.DexKitBridge
 import org.luckypray.dexkit.query.enums.StringMatchType
+import org.luckypray.dexkit.result.MethodData
 import org.luckypray.dexkit.wrap.DexField
 import org.luckypray.dexkit.wrap.DexMethod
 import java.io.File
 import java.lang.reflect.Member
 import java.lang.reflect.Modifier
+import java.util.ArrayDeque
 import java.util.concurrent.atomic.AtomicBoolean
 
 object Bing {
@@ -26,7 +28,7 @@ object Bing {
         val logged = AtomicBoolean(false)
         try {
             val hookConfig = getHookConfig(
-                file = File(filesDir, "EdgeXBingHostHookConfigV4.json")
+                file = File(filesDir, "EdgeXBingHostHookConfigV5.json")
             ) { getBingHostHookConfigFromDexKit() } ?: run {
                 XposedBridge.log("EdgeX: bing host rewrite method not found")
                 return@afterAttach
@@ -49,6 +51,10 @@ object Bing {
             // LoadUrlParams was constructed. Normalize the generated URL there too.
             hookConfig.searchTemplateMethod?.let { descriptor ->
                 runCatching { installSearchTemplateHook(classLoader, descriptor, logged) }
+                    .onFailure { XposedBridge.log(it) }
+            }
+            hookConfig.finalNavigation?.let { config ->
+                runCatching { installFinalNavigationGuard(classLoader, config, logged) }
                     .onFailure { XposedBridge.log(it) }
             }
             // A compiled TabImpl navigation can inline the helper and miss its hook.
@@ -111,6 +117,63 @@ object Bing {
         XposedBridge.log("EdgeX: Bing search template hook installed")
     }
 
+    private fun installFinalNavigationGuard(
+        loader: ClassLoader,
+        config: FinalNavigationConfig,
+        logged: AtomicBoolean,
+    ) {
+        val begin = DexMethod(config.begin).getMethodInstance(loader)
+        val handoff = DexMethod(config.handoff).getMethodInstance(loader)
+        val urlField = DexField(config.urlField).getFieldInstance(loader).apply { isAccessible = true }
+        val getSpec = DexMethod(config.getSpec).getMethodInstance(loader)
+        val newGurl = handoff.parameterTypes[1].getDeclaredConstructor(String::class.java)
+        val pending = ThreadLocal<ArrayDeque<PendingNavigation>>()
+        // Install the observer first; it does nothing until the corresponding
+        // TabImpl entry hook supplies the original URL on this same thread.
+        XposedBridge.hookMethod(handoff, object : XC_MethodHook() {
+            override fun beforeHookedMethod(param: MethodHookParam) {
+                val current = pending.get()?.peekLast() ?: return
+                if (current.params !== param.args[0]) return
+                val original = current.original ?: return
+                val outgoing = (getSpec.invoke(param.args[1]) as? String) ?: return
+                if (normalizeCnBingSearch(outgoing) == null) return
+                val originalGurl = newGurl.newInstance(original)
+                val canonicalOriginal = (getSpec.invoke(originalGurl) as? String) ?: return
+                if (!shouldRestoreOriginalBingSearch(canonicalOriginal, outgoing)) return
+                // This method copies the second argument back into LoadUrlParams.
+                // Restore that argument, not just the field it overwrites.
+                param.args[1] = originalGurl
+                logSearchRewriteOnce(logged, "final navigation")
+            }
+        })
+        XposedBridge.hookMethod(begin, object : XC_MethodHook() {
+            override fun beforeHookedMethod(param: MethodHookParam) {
+                val params = param.args[0]
+                val original = runCatching { urlField.get(params) as? String }
+                    .getOrNull()?.takeIf(::isWwwBingSearch)
+                val stack = pending.get() ?: ArrayDeque<PendingNavigation>().also { pending.set(it) }
+                stack.addLast(PendingNavigation(params, original))
+            }
+
+            override fun afterHookedMethod(param: MethodHookParam) {
+                val stack = pending.get() ?: return
+                stack.pollLast()
+                if (stack.isEmpty()) pending.remove()
+            }
+        })
+        XposedBridge.log("EdgeX: Bing final navigation guard installed")
+    }
+
+    private data class PendingNavigation(val params: Any?, val original: String?)
+
+    @Serializable
+    private data class FinalNavigationConfig(
+        val begin: String,
+        val handoff: String,
+        val urlField: String,
+        val getSpec: String,
+    )
+
     private fun logSearchRewriteOnce(logged: AtomicBoolean, source: String) {
         if (logged.compareAndSet(false, true)) {
             XposedBridge.log("EdgeX: Bing search host normalized ($source)")
@@ -132,6 +195,7 @@ object Bing {
         val navigationCallers: List<String>,
         val searchTemplateMethod: String?,
         val addressBar: AddressBarConfig?,
+        val finalNavigation: FinalNavigationConfig?,
     ) : HookConfig
 
     private fun Context.getBingHostHookConfigFromDexKit(): EdgeBingHostHookConfig? {
@@ -174,6 +238,36 @@ object Bing {
             searchTemplateMethod = template,
             addressBar = runCatching { findAddressBarConfig(bridge) }
                 .onFailure { XposedBridge.log(it) }.getOrNull(),
+            finalNavigation = callers.singleOrNull()?.let { caller ->
+                runCatching { findFinalNavigationConfig(caller) }
+                    .onFailure { XposedBridge.log(it) }.getOrNull()
+            },
+        )
+    }
+
+    private fun findFinalNavigationConfig(
+        begin: MethodData,
+    ): FinalNavigationConfig? {
+        val params = "org.chromium.content_public.browser.LoadUrlParams"
+        val gurl = "org.chromium.url.GURL"
+        val handoff = begin.invokes.filter {
+            it.declaredClassName == begin.declaredClassName &&
+                it.paramTypeNames == listOf(params, gurl) &&
+                it.returnTypeName == begin.returnTypeName && !Modifier.isStatic(it.modifiers)
+        }.distinctBy { it.toDexMethod().serialize() }.singleOrNull() ?: return null
+        val spec = handoff.invokes.filter {
+            it.declaredClassName == gurl && it.paramTypeNames.isEmpty() &&
+                it.returnTypeName == "java.lang.String" && !Modifier.isStatic(it.modifiers)
+        }.distinctBy { it.toDexMethod().serialize() }.singleOrNull() ?: return null
+        val urlField = handoff.usingFields.filter {
+            it.usingType.isWrite() && it.field.declaredClassName == params &&
+                it.field.typeName == "java.lang.String"
+        }.map { it.field.toDexField().serialize() }.distinct().singleOrNull() ?: return null
+        return FinalNavigationConfig(
+            begin = begin.toDexMethod().serialize(),
+            handoff = handoff.toDexMethod().serialize(),
+            urlField = urlField,
+            getSpec = spec.toDexMethod().serialize(),
         )
     }
 
