@@ -1,5 +1,6 @@
 package io.github.soclear.edgex.hook
 
+import android.app.AndroidAppHelper
 import android.content.Context
 import de.robv.android.xposed.XC_MethodReplacement
 import de.robv.android.xposed.XposedBridge
@@ -17,13 +18,29 @@ object Bing {
      * 阻止 Bing 在中国区把 www.bing.com 改写为 cn.bing.com。
      * 对应 Edge 内 ih70.a(GURL): country=CN 且 host=www.bing.com 时替换为 cn。
      */
-    fun blockCnBingRedirect() = afterAttach {
+    fun blockCnBingRedirect() {
+        // Some hosts initialize modules after Application.attach has already returned.
+        val app = runCatching { AndroidAppHelper.currentApplication() }.getOrNull()
+        if (app?.baseContext != null && runCatching { Bing158.supports(app) }.getOrDefault(false)) {
+            Bing158.start(app)
+            return
+        }
+        afterAttach {
+            if (runCatching { Bing158.supports(this) }.getOrDefault(false)) {
+                Bing158.start(this)
+            } else {
+                installLegacy()
+            }
+        }
+    }
+
+    private fun Context.installLegacy() {
         try {
             val hookConfig = getHookConfig(
                 file = File(filesDir, "EdgeXBingHostHookConfig.json")
             ) { getBingHostHookConfigFromDexKit() } ?: run {
                 XposedBridge.log("EdgeX: bing host rewrite method not found")
-                return@afterAttach
+                return
             }
 
             val rewriteMethod = DexMethod(hookConfig.methodRewriteBingHost)

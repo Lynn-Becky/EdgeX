@@ -62,4 +62,5 @@
     <string name="crx_install_compatibility_title">.crx installation compatibility</string>
     <string name="block_cn_bing_redirect_title">Block cn.bing.com redirect</string>
     <string name="block_cn_bing_redirect_summary">Keep Bing search on www.bing.com even when system region is China. Restart Edge after changing.</string>
+    <string name="bing_158_status">" · Hooks: locale %1$s / navigation %2$s / search %3$s\nThis process: %4$d corrections, %5$d www controller entries."</string>
 </resources>

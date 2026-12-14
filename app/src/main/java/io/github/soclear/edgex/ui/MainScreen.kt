@@ -47,6 +47,7 @@ import de.robv.android.xposed.XposedBridge
 import io.github.soclear.edgex.MainViewModel
 import io.github.soclear.edgex.R
 import io.github.soclear.edgex.data.DownloaderType
+import io.github.soclear.edgex.hook.Bing158
 
 // 收藏夹栏高度仅支持缩小
 private val BOOKMARK_BAR_HEIGHT_RANGE = 50..100
@@ -419,7 +420,17 @@ fun MainScreen(viewModel: MainViewModel, modifier: Modifier = Modifier) {
         )
         SwitchItem(
             title = stringResource(id = R.string.block_cn_bing_redirect_title),
-            summary = stringResource(id = R.string.block_cn_bing_redirect_summary),
+            summary = stringResource(R.string.block_cn_bing_redirect_summary) + "\nB158-R1" +
+                if (Bing158.active) {
+                    stringResource(
+                        R.string.bing_158_status,
+                        if (Bing158.helper) "✓" else "−",
+                        if (Bing158.navigation) "✓" else "−",
+                        if (Bing158.omnibox) "✓" else "−",
+                        Bing158.corrected.get(),
+                        Bing158.passed.get(),
+                    )
+                } else "",
             checked = preference.blockCnBingRedirect,
             onCheckedChange = {
                 viewModel.updateData { currentPreference ->

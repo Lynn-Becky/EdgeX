@@ -30,16 +30,22 @@ class Main : IXposedHookLoadPackage, IXposedHookZygoteInit {
             return
         }
 
-        addAssetPath(modulePath)
-        SettingsButton.addSettingsButtonToToolbar()
-        Crx.crxInstallCompatibility()
-
-        val preference: Preference = try {
+        val preference: Preference? = try {
             val dataStoreFile = File(lpparam.appInfo.dataDir, "files/datastore/${Preference.FILE_NAME}")
             json.decodeFromString<Preference>(dataStoreFile.readText())
         } catch (_: Exception) {
             null
-        } ?: run {
+        }
+        // Register independently: a failure in an unrelated installer must not disable Bing.
+        if (preference?.blockCnBingRedirect == true) {
+            runCatching { Bing.blockCnBingRedirect() }.onFailure { XposedBridge.log(it) }
+        }
+
+        addAssetPath(modulePath)
+        SettingsButton.addSettingsButtonToToolbar()
+        Crx.crxInstallCompatibility()
+
+        if (preference == null) {
             XposedBridge.log("[EdgeX][Main] 偏好配置缺失或解析失败，模块功能未启用")
             return
         }
@@ -87,9 +93,6 @@ class Main : IXposedHookLoadPackage, IXposedHookZygoteInit {
         }
         if (preference.redirectCustomTab) {
             CustomTab.redirectCustomTab(lpparam)
-        }
-        if (preference.blockCnBingRedirect) {
-            Bing.blockCnBingRedirect()
         }
     }
 }
