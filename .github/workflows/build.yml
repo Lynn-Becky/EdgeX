@@ -2,9 +2,11 @@ name: Android Build
 
 on:
   push:
-    branches: [main, master]
-  pull_request:
+    branches: [test/bing158-r1]
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 concurrency:
   group: android-build-${{ github.workflow }}-${{ github.ref }}
@@ -41,6 +43,9 @@ jobs:
 
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
+
+      - name: Test B158-R1 policies
+        run: ./gradlew testDebugUnitTest --stacktrace --no-daemon
 
       - name: Build Debug APK
         run: ./gradlew assembleDebug --stacktrace --no-daemon
